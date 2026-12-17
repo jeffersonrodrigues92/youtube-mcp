@@ -1,0 +1,11 @@
+# Isolated smoke test only. No ingress authentication. Never publish this port.
+mcp:
+  port: 3000
+  statefulMode: stateless
+  targets:
+  - name: youtube
+    mcp:
+      host: http://youtube-mcp:8765/mcp
+    policies:
+      backendAuth:
+        key: "$MCP_TEST_TOKEN"

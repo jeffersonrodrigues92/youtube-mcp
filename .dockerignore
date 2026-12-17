@@ -1,0 +1,5 @@
+**
+!pyproject.toml
+!uv.lock
+!youtube_mcp/
+!youtube_mcp/*.py
