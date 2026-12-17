@@ -1,0 +1,25 @@
+services:
+  youtube-mcp:
+    build: .
+    command: ["--http", "--host", "0.0.0.0"]
+    environment:
+      MCP_BEARER_FILE: /run/secrets/bearer
+      YT_API_KEY_FILE: /run/secrets/google
+    secrets: [bearer, google]
+    volumes: [quota:/state]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [private, google-egress]
+    # No published ports. Attach the gateway to the private network.
+networks:
+  private:
+    internal: true
+  google-egress: {}
+volumes:
+  quota: {}
+secrets:
+  bearer:
+    file: ./secrets/mcp-token
+  google:
+    file: ./secrets/api-key
