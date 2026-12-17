@@ -1,18 +1,103 @@
 # YouTube MCP
 
-A standalone Model Context Protocol server for YouTube research, channel analytics and individually approved operations. It supports stdio and Streamable HTTP. The default process exposes public reads only. No dependency on a private media pipeline, editorial database or macOS Keychain.
+A standalone Model Context Protocol server for YouTube research, channel analytics and individually approved operations. It exposes **17 distinct tools** across three modes, including one optional tool. The default mode is read-only.
 
-**Validation status** · Pre-release. The test suite uses synthetic upstream data. A disposable Docker network exercises a real MCP client, Agentgateway and the HTTP service, with Google replaced by a fixture. A live OAuth grant, provider quotas, processing of actual media and publication have not been verified. Keep the writer disconnected until the approval source, policy checks and live test channel are validated.
+[Public reads](#public-reads) · [Channel reads](#channel-reads) · [Writer tools](#writer-tools) · [15 approved actions](#approved-actions) · [First MCP call](#first-mcp-call) · [API key](#public-reads-with-an-api-key) · [OAuth](#channel-access-with-oauth) · [Docker](#docker-and-private-http) · [Troubleshooting](#troubleshooting)
 
-[First MCP call](#first-mcp-call) · [API key](#public-reads-with-an-api-key) · [OAuth](#channel-access-with-oauth) · [Docker](#docker-and-private-http) · [Troubleshooting](#troubleshooting)
+## Methods and endpoints
+
+Clients use **stdio** by default. With `--http`, the server exposes a single Streamable HTTP endpoint at `http://127.0.0.1:8765/mcp` by default. Send `Authorization: Bearer <service-token>` on every HTTP request. See [private HTTP setup](#docker-and-private-http).
+
+| HTTP method | Purpose |
+|---|---|
+| `POST /mcp` | Send JSON-RPC requests and notifications with `Content-Type: application/json` and `Accept: application/json, text/event-stream`. |
+| `GET /mcp` | Open an optional server-sent event stream with `Accept: text/event-stream`. The server is stateless and does not retain sessions across requests. |
+
+Start with `initialize` and `notifications/initialized`. Use `tools/list` for the active tool names and input schemas, `tools/call` to run one tool, and `ping` to check connectivity. The SDK also handles `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list` and `prompts/get`. This server registers no resources, templates or prompts.
+
+For example, after initialization this request works in every mode and reads only the local usage ledger.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"quota","arguments":{}}}
+```
+
+| Tool | Available in | Result |
+|---|---|---|
+| `quota()` | `public`, `owner`, `writer` | Local usage by Pacific day. Google project balances are unavailable. |
+
+The tables below show **outbound Google requests** made by the server. Clients call the tools through MCP. Supply arguments by name and omit the `?` marker, which indicates an optional argument.
+
+| Service | Base URL for the paths below |
+|---|---|
+| Data | `https://youtube.googleapis.com/youtube/v3` |
+| Upload | `https://www.googleapis.com/upload/youtube/v3` |
+| Analytics | `https://youtubeanalytics.googleapis.com/v2` |
+| Reporting | `https://youtubereporting.googleapis.com/v1` |
+
+### Public reads
+
+Use `--mode public` (default) with a [restricted Data API key](#public-reads-with-an-api-key). Only this mode exposes the following tools.
+
+| Tool and arguments | Google method | HTTP request |
+|---|---|---|
+| `search_videos(query, region?, language?, order?, duration?, since?, channel?, size?, token?)` | `search.list` | Data `GET /search` |
+| `popular(region?, category?, size?, token?)` | `videos.list` | Data `GET /videos?chart=mostPopular` |
+| `videos(ids)` | `videos.list` | Data `GET /videos` |
+| `channels(ids)` | `channels.list` | Data `GET /channels` |
+| `playlist_items(playlist, size?, token?)` | `playlistItems.list` | Data `GET /playlistItems` |
+| `comments(video, order?, size?, token?)` | `commentThreads.list` | Data `GET /commentThreads` |
+| `suggestions(query, region?)` | Unofficial autocomplete, enabled only with `YT_ENABLE_SUGGESTIONS=1` | `GET https://suggestqueries.google.com/complete/search?ds=yt` without Google credentials |
+
+### Channel reads
+
+Both `--mode owner` and `--mode writer` require [OAuth for one channel](#channel-access-with-oauth). The server first verifies the channel with `channels.list` and checks ownership with `videos.list` for targeted video reads. The `reach` tool filters the channel report locally.
+
+| Tool and arguments | Google method | HTTP request |
+|---|---|---|
+| `channel_status(channel)` | `channels.list` | Data `GET /channels?mine=true` |
+| `uploads(channel, token?, size?)` | `playlistItems.list` | Data `GET /playlistItems` for the uploads playlist |
+| `video_status(channel, ids)` | `videos.list` | Data `GET /videos` |
+| `captions(channel, video)` | `captions.list` | Data `GET /captions` for track metadata |
+| `analytics(channel, report, start, end, video?, offset?)` | `reports.query` | Analytics `GET /reports` |
+| `reach(channel, video?, offset?)` | `jobs.list`, `jobs.reports.list`, `media.download` | Reporting `GET /jobs`, `GET /jobs/{jobId}/reports`, then `GET /media/{+resourceName}` using the latest report's validated download URL |
+
+The `analytics` report options are `totals`, `daily`, `traffic`, `subscribers`, `format`, `long`, `shorts`, `videos`, `short_videos` and `retention`. See [date windows, video filters and pagination](#owner-analytics).
+
+### Writer tools
+
+Only `--mode writer` exposes these tools. Use a [separate OAuth grant](#writer-access) and an external approval issuer. The `operation` argument is a ticket UUID.
+
+| Tool and arguments | Behavior | Google access |
+|---|---|---|
+| `preview_action(channel, operation)` | Inspect the approved ticket and obtain its fingerprint. | Local only |
+| `execute_approved(channel, operation, fingerprint)` | Execute the exact approved request allowed by `YT_ACTIONS`. | See [approved actions](#approved-actions) |
+| `action_receipt(channel, operation)` | Check the recorded outcome. Reconcile uncertain results before retrying. | Local only |
+
+### Approved actions
+
+These 15 values belong in the [approval ticket's `request.action` field](ACTIONS.md). Use `execute_approved` to run them. The server verifies channel identity and checks ownership of existing target videos before writing.
+
+| Ticket action | Google method | HTTP request and constraints |
+|---|---|---|
+| `upload_video` | `videos.insert` | Upload `POST /videos?uploadType=resumable`, then `PUT` the MP4 to the validated session URL. Creates a private video with synthetic media disclosure. |
+| `upload_short` | `videos.insert` | Same private upload flow as `upload_video`. YouTube determines Shorts classification. |
+| `metadata` | `videos.update` | Data `PUT /videos` for the snippet and optional localizations |
+| `schedule` | `videos.update` | Data `PUT /videos` with a future publication time for a private video |
+| `disclose_synthetic` | `videos.update` | Data `PUT /videos` with `containsSyntheticMedia=true` |
+| `thumbnail` | `thumbnails.set` | Upload `POST /thumbnails/set` |
+| `caption` | `captions.list`, `captions.insert` | Data `GET /captions`, then Upload `POST /captions` if the track is missing |
+| `comment` | `commentThreads.list`, `commentThreads.insert` | Data `GET /commentThreads`, then `POST /commentThreads` for a top-level comment if no match is found. Private videos are excluded. |
+| `branding` | `channels.update` | Data `PUT /channels` for channel branding settings |
+| `channel_localizations` | `channels.update` | Data `PUT /channels` for channel translations |
+| `banner` | `channelBanners.insert`, `channels.update` | Upload `POST /channelBanners/insert`, then Data `PUT /channels` |
+| `watermark` | `watermarks.set` | Upload `POST /watermarks/set` |
+| `enable_reach` | `jobs.list`, `jobs.create` | Reporting `GET /jobs`, then `POST /jobs` only if the daily reach job is missing |
+| `delete_private` | `videos.delete` | Data `DELETE /videos` for one private, unscheduled video |
+| `delete_private_batch` | `videos.delete` | Check up to 50 distinct private, unscheduled videos first, then Data `DELETE /videos` once per video |
 
 ## Choose a deployment
 
-| Process | Access | Tools |
-|---|---|---|
-| public (default) | Restricted Data API key | search_videos, popular, videos, channels, playlist_items, comments, quota |
-| owner | One channel, read-only OAuth | channel_status, uploads, video_status, captions, analytics, reach, quota |
-| writer | One channel, separately scoped OAuth, external approvals | Owner tools plus preview_action, execute_approved and action_receipt |
+**Validation status** · Pre-release. The test suite uses synthetic upstream data. A disposable Docker network exercises a real MCP client, Agentgateway and the HTTP service, with Google replaced by a fixture. A live OAuth grant, provider quotas, processing of actual media and publication have not been verified. Keep the writer disconnected until the approval source, policy checks and live test channel are validated.
 
 Use a different private service, service credential and dedicated state directory for each channel and trust level. Grant a research agent only the public tools. Restrict the writer to a trusted executor. Enforce short-lived caller identity and role policies at a private gateway. The server's HTTP bearer is a backend credential for a single security domain. The server independently checks the configured channel, OAuth owner and target ownership. Never grant an untrusted agent shell or file access to the service.
 
