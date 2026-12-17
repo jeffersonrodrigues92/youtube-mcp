@@ -11,3 +11,8 @@ secrets/
 *.log
 dist/
 .state/
+export/access
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

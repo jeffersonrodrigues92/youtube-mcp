@@ -86,3 +86,7 @@ YT_STATE holds a local SQLite database. Preserve it across restarts. Keep one au
 Search and upload are separate daily call buckets. Other Data API methods use estimated units. Override YT_LIMIT_SEARCH, YT_LIMIT_UPLOAD and YT_LIMIT_DATA to match the project's [actual quota](https://developers.google.com/youtube/v3/determine_quota_cost). A failed attempt may consume the local reservation. Public reads use a bounded in-memory cache for 120 seconds. Private reads bypass it. Scope data retention, refresh, deletion on revocation and downstream copies according to the [YouTube API policies](https://developers.google.com/youtube/terms/developer-policies). No telemetry service or public endpoint is required.
 
 Before any release review licensing, dependencies, image layers, credentials, gateway authorization and a live end-to-end test with an isolated channel.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Use of YouTube APIs and third-party media remains subject to the applicable terms and rights.
